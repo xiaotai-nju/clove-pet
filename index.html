@@ -118,7 +118,7 @@ body {
 <div class="btns" style="grid-template-columns:1fr;">
   <button id="btnSettings">⚙️ 设置（时长/提醒/考试与任务）</button>
 </div>
-<div class="foot">数据保存在本机浏览器 · 页面关闭时提醒暂停 · 建议添加到主屏幕</div>
+<div class="foot">数据保存在本机浏览器 · 学习中自动保持屏幕常亮（需浏览器支持）· 建议添加到主屏幕</div>
 
 <div id="moodModal" class="modal">
   <div class="card">
@@ -157,6 +157,8 @@ body {
       <span style="color:#9AA2B1">–</span>
       <input id="setRemindEnd" type="text" style="min-width:70px;flex:none;width:76px;text-align:center;">
     </div>
+    <div class="row"><label>学习中屏幕常亮</label><input id="setWake" type="checkbox">
+      <span style="font-size:11px;color:#7A8294">（耗电，可在意时关闭；关闭后息屏会暂停计时）</span></div>
     <h3 style="margin-top:12px;">📅 考试与任务倒计时（最多 5 项）</h3>
     <table><tbody id="cdRows"></tbody></table>
     <div class="btns2">
@@ -217,7 +219,8 @@ function saveTasks(t) { localStorage.setItem("webpet_tasks", JSON.stringify(t));
 function defaultConfig() {
   return { remind_on: true, remind_start: "08:00", remind_end: "23:00",
     countdowns: [{ name: "四川事业单位考试", date: "2026-12-26" }],
-    pomodoro_min: 25, break_min: 5, static_mode: false, reset_password: "clove2026" };
+    pomodoro_min: 25, break_min: 5, static_mode: false, reset_password: "clove2026",
+    wake_on: true };
 }
 function loadConfig() {
   var c = defaultConfig();
@@ -352,16 +355,20 @@ function dismissBubble() {
   showStatus();
 }
 function showStatus() {
-  var pomo = pad2(Math.floor(pomoLeft / 60)) + ":" + pad2(pomoLeft % 60);
   if (state === "study") {
+    var pl = curPomoLeft();
+    var pomo = pad2(Math.floor(pl / 60)) + ":" + pad2(pl % 60);
     var cheers = ["加油！保持专注 💪", "你可以的！", "再坚持一下～",
                   "专注的你最棒 ✨", "离上岸又近一步！", "稳住，我们能赢！"];
     say("⏰ 专注中 " + pomo + "\n今日 " + todayMinutes() + " 分钟 · " +
-        cheers[Math.floor(sessionSeconds / 20) % cheers.length], "study", null, true);
+        cheers[Math.floor(curSessionSeconds() / 20) % cheers.length], "study", null, true);
   } else if (state === "break") {
+    var bl = curBreakLeft();
+    var pomo = pad2(Math.floor(bl / 60)) + ":" + pad2(bl % 60);
     say("☕ 休息中 " + pomo + "\n站起来活动一下吧", "break", null, true);
   } else if (state === "paused") {
-    say("⏸ 暂停中 " + pomo + "\n双击暮蝶继续学习", "warn", null, true);
+    var pp = pad2(Math.floor(pomoLeftAtPause / 60)) + ":" + pad2(pomoLeftAtPause % 60);
+    say("⏸ 暂停中 " + pp + "\n双击暮蝶继续学习", "warn", null, true);
   } else {
     var tp = taskProgress();
     var lines = ["双击我开始学习 🍅", "今日 " + todayMinutes() + " 分钟 · 任务 " +
@@ -377,42 +384,124 @@ function showStatus() {
 }
 
 /* ---------- 主循环 ---------- */
-var state = "idle", sessionSeconds = 0, pomoLeft = 0, breakLeft = 0;
+/* 时钟锚点模型：定时器只负责刷新，状态由开始/暂停时间戳推导，
+   息屏/后台冻结/系统睡眠都不影响，恢复时自动补齐 */
+var state = "idle";
+var studyAcc = 0, studyResumeAt = 0, pomoDeadline = 0, breakDeadline = 0;
+var pomoTotalS = 0, breakTotalS = 0, committedMin = 0, prevSessionSec = 0;
+var pomoLeftAtPause = 0;
 var latePlayed = false, lastRemind = Date.now(), lastCheer = 0, lastHop = 0;
 var cfg = loadConfig();
 var staticMode = !!cfg.static_mode;
 
+function curSessionSeconds() {
+  if (state === "study") {
+    return studyAcc + Math.floor((Date.now() - studyResumeAt) / 1000);
+  }
+  return studyAcc;
+}
+function curPomoLeft() {
+  return state === "study" ? Math.max(0, Math.ceil((pomoDeadline - Date.now()) / 1000)) : 0;
+}
+function curBreakLeft() {
+  return state === "break" ? Math.max(0, Math.ceil((breakDeadline - Date.now()) / 1000)) : 0;
+}
+function saveSession() {
+  try {
+    localStorage.setItem("webpet_session", JSON.stringify({
+      state: state, studyAcc: studyAcc, studyResumeAt: studyResumeAt,
+      pomoDeadline: pomoDeadline, breakDeadline: breakDeadline,
+      pomoTotalS: pomoTotalS, breakTotalS: breakTotalS,
+      committedMin: committedMin, pomoLeftAtPause: pomoLeftAtPause,
+      latePlayed: latePlayed
+    }));
+  } catch (e) {}
+}
+function loadSession() {
+  try {
+    var s = JSON.parse(localStorage.getItem("webpet_session") || "null");
+    if (s && s.state && s.state !== "idle") {
+      state = s.state; studyAcc = s.studyAcc || 0; studyResumeAt = s.studyResumeAt || 0;
+      pomoDeadline = s.pomoDeadline || 0; breakDeadline = s.breakDeadline || 0;
+      pomoTotalS = s.pomoTotalS || 0; breakTotalS = s.breakTotalS || 0;
+      committedMin = s.committedMin || 0; pomoLeftAtPause = s.pomoLeftAtPause || 0;
+      latePlayed = !!s.latePlayed;
+    }
+  } catch (e) {}
+}
+
+/* 屏幕常亮：学习中阻止手机息屏 */
+var wakeLock = null;
+function requestWake() {
+  try {
+    if ("wakeLock" in navigator && state === "study" && cfg.wake_on !== false) {
+      navigator.wakeLock.request("screen").then(function (wl) {
+        wakeLock = wl;
+        wl.addEventListener("release", function () { wakeLock = null; });
+      }).catch(function () {});
+    }
+  } catch (e) {}
+}
+function releaseWake() {
+  if (wakeLock) { try { wakeLock.release(); } catch (e) {} wakeLock = null; }
+}
+
 function startStudy() {
   if (state === "study") { return; }
   state = "study";
-  sessionSeconds = 0;
-  pomoLeft = (cfg.pomodoro_min || 25) * 60;
+  pomoTotalS = (cfg.pomodoro_min || 25) * 60;
+  breakTotalS = (cfg.break_min || 5) * 60;
+  studyAcc = 0; committedMin = 0; prevSessionSec = 0;
+  studyResumeAt = Date.now();
+  pomoDeadline = studyResumeAt + pomoTotalS * 1000;
   lastRemind = Date.now();
   latePlayed = false;
+  saveSession();
   playVoice("kai_ju_" + (1 + Math.floor(Math.random() * 7)));
   say("好的！开始学习吧，我盯着你 👀\n" + (cfg.pomodoro_min || 25) + " 分钟番茄钟启动！", "study", 4);
+  requestWake();
+  updateButtons();
 }
 function togglePause() {
   if (state === "study") {
+    studyAcc = Math.min(pomoTotalS, studyAcc + Math.floor((Date.now() - studyResumeAt) / 1000));
+    pomoLeftAtPause = curPomoLeft();
+    studyResumeAt = 0;
     state = "paused";
+    releaseWake();
+    saveSession();
     playVoice("pause");
     say("⏸ 已暂停\n双击暮蝶或按钮继续", "warn", 4);
   } else if (state === "paused") {
     state = "study";
+    studyResumeAt = Date.now();
+    pomoDeadline = studyResumeAt + pomoLeftAtPause * 1000;
+    saveSession();
+    requestWake();
     lastRemind = Date.now();
-    say("▶ 继续！还剩 " + pad2(Math.floor(pomoLeft / 60)) + ":" + pad2(pomoLeft % 60),
+    say("▶ 继续！还剩 " + pad2(Math.floor(pomoLeftAtPause / 60)) + ":" + pad2(pomoLeftAtPause % 60),
         "study", 4);
   }
   updateButtons();
 }
 function takeBreak() {
   var wasStudying = (state === "study" || state === "paused");
+  if (wasStudying) {
+    if (state === "study") {
+      studyAcc = Math.min(pomoTotalS, studyAcc + Math.floor((Date.now() - studyResumeAt) / 1000));
+    }
+    commitUpTo(studyAcc);
+  }
   state = "break";
-  breakLeft = (cfg.break_min || 5) * 60;
+  releaseWake();
+  breakTotalS = (cfg.break_min || 5) * 60;
+  breakDeadline = Date.now() + breakTotalS * 1000;
+  studyResumeAt = 0;
+  saveSession();
   if (wasStudying) {
     queueVoice(rand3("cheng_zan"));
     queueVoice("break_start");
-    if (sessionSeconds >= 600) { askMood(); }
+    if (studyAcc >= 600) { askMood(); }
   } else {
     playVoice("break_start");
   }
@@ -420,8 +509,14 @@ function takeBreak() {
   updateButtons();
 }
 function finishPomodoro() {
+  studyAcc = pomoTotalS;
+  commitUpTo(studyAcc);
   state = "break";
-  breakLeft = (cfg.break_min || 5) * 60;
+  releaseWake();
+  breakTotalS = (cfg.break_min || 5) * 60;
+  breakDeadline = pomoDeadline + breakTotalS * 1000;
+  studyResumeAt = 0;
+  saveSession();
   queueVoice(rand3("cheng_zan"));
   queueVoice("break_start");
   say("🎉 番茄完成！休息一下吧", "good", 6);
@@ -431,9 +526,17 @@ function finishPomodoro() {
 function finishBreak() {
   state = "idle";
   lastRemind = Date.now();
+  saveSession();
   queueVoice(rand3("hao_de"));
   say("休息结束！双击我再来一个番茄 🍅", "normal", 4);
   updateButtons();
+}
+function commitUpTo(secs) {
+  var mins = Math.floor(secs / 60);
+  while (committedMin < mins) {
+    committedMin++;
+    commitMinute();
+  }
 }
 function commitMinute() {
   var s = loadStats();
@@ -459,36 +562,40 @@ function inRemindWindow() {
     return s <= e ? (cur >= s && cur < e) : (cur >= s || cur < e);
   } catch (err) { return true; }
 }
-function tick() {
+function refreshNow() {
   var now = Date.now();
   if (state === "study") {
-    sessionSeconds++;
-    if (sessionSeconds % 60 === 0) { commitMinute(); }
-    pomoLeft--;
-    if (isStatus) { showStatus(); }
+    var sec = curSessionSeconds();
+    if (sec > pomoTotalS) { sec = pomoTotalS; }
+    commitUpTo(sec);
     var dt = new Date();
     if (!latePlayed && dt.getHours() >= 23 && dt.getMinutes() >= 30) {
       latePlayed = true;
+      saveSession();
       queueVoice("late_study");
     }
-    if (pomoLeft <= 0) {
+    if (now >= pomoDeadline) {
       finishPomodoro();
-    } else {
-      if (sessionSeconds % 2700 === 0) {
-        say("💧 已经 45 分钟啦\n起来喝口水、活动 1 分钟", "break", 5);
-      } else if (sessionSeconds % 1200 === 0) {
-        say("👀 远眺 20 秒\n让眼睛放松一下", "normal", 3);
-      } else if (now - lastCheer > 360000 && Math.random() < 0.5) {
-        lastCheer = now;
-        say(["加油！坚持就是胜利 💪", "别眨眼，专注的你很厉害！",
-             "很棒！继续保持这个节奏～", "离上岸又近了一点！"][
-             Math.floor(Math.random() * 4)], "study", 4);
-      }
+      return;
     }
-  } else if (state === "break") {
-    breakLeft--;
+    if (prevSessionSec < 2700 && sec >= 2700) {
+      say("💧 已经 45 分钟啦\n起来喝口水、活动 1 分钟", "break", 5);
+    } else if (prevSessionSec < 1200 && sec >= 1200) {
+      say("👀 远眺 20 秒\n让眼睛放松一下", "normal", 3);
+    } else if (now - lastCheer > 360000 && Math.random() < 0.5) {
+      lastCheer = now;
+      say(["加油！坚持就是胜利 💪", "别眨眼，专注的你很厉害！",
+           "很棒！继续保持这个节奏～", "离上岸又近了一点！"][
+           Math.floor(Math.random() * 4)], "study", 4);
+    }
+    prevSessionSec = sec;
     if (isStatus) { showStatus(); }
-    if (breakLeft <= 0) { finishBreak(); }
+  } else if (state === "break") {
+    if (now >= breakDeadline) {
+      finishBreak();
+      return;
+    }
+    if (isStatus) { showStatus(); }
   } else if (state === "idle") {
     var interval = isNervous() ? 600000 : 1200000;
     if (cfg.remind_on && inRemindWindow() && now - lastRemind > interval) {
@@ -745,6 +852,7 @@ function openSettings() {
   $("setRemindOn").checked = !!c.remind_on;
   $("setRemindStart").value = c.remind_start;
   $("setRemindEnd").value = c.remind_end;
+  $("setWake").checked = c.wake_on !== false;
   var rows = $("cdRows");
   rows.innerHTML = "";
   for (var i = 0; i < 5; i++) {
@@ -782,6 +890,7 @@ function saveSettings() {
   cfg.remind_on = $("setRemindOn").checked;
   cfg.remind_start = $("setRemindStart").value.trim() || "08:00";
   cfg.remind_end = $("setRemindEnd").value.trim() || "23:00";
+  cfg.wake_on = $("setWake").checked;
   cfg.countdowns = cds;
   saveConfig(cfg);
   $("settingsModal").style.display = "none";
@@ -864,6 +973,7 @@ function bind() {
 function init() {
   cfg = loadConfig();
   staticMode = !!cfg.static_mode;
+  loadSession();
   applyFace();
   updateBadge();
   updateButtons();
@@ -871,8 +981,16 @@ function init() {
   queueVoice(rand3("ni_hao"));
   say("该我上场了！🦋\n双击我开始第一个番茄 🍅", "normal", 5);
   setTimeout(animate, 200);
-  setInterval(tick, 1000);
+  setInterval(refreshNow, 1000);
+  if (state === "study") { requestWake(); }
+  refreshNow();
 }
+document.addEventListener("visibilitychange", function () {
+  if (!document.hidden) {
+    refreshNow();
+    if (state === "study") { requestWake(); }
+  }
+});
 init();
 
 </script>
