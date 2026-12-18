@@ -329,10 +329,22 @@ function say(text, mood, hold, isStatusFlag) {
   if (hold === undefined) { hold = 4; }
   var b = $("bubble");
   b.className = "bubble " + mood;
+  b.style.whiteSpace = "pre-wrap";
   b.textContent = text;
   b.scrollTop = 0;
   if (revertJob) { clearTimeout(revertJob); revertJob = null; }
   isStatus = !!isStatusFlag;
+  if (hold !== null) { revertJob = setTimeout(showStatus, hold * 1000); }
+}
+function sayHtml(html, mood, hold) {
+  if (mood === undefined) { mood = "good"; }
+  var b = $("bubble");
+  b.className = "bubble " + mood;
+  b.style.whiteSpace = "normal";
+  b.innerHTML = html;
+  b.scrollTop = 0;
+  if (revertJob) { clearTimeout(revertJob); revertJob = null; }
+  isStatus = false;
   if (hold !== null) { revertJob = setTimeout(showStatus, hold * 1000); }
 }
 function dismissBubble() {
@@ -597,33 +609,86 @@ function showCountdownPanel() {
 }
 function weekReportText() {
   var s = loadStats(), days = s.days, total = 0, best = 0, bestName = "—";
-  var spark = [], moods = [], active = 0;
+  var moods = [], active = 0;
   for (var i = 6; i >= 0; i--) {
     var d = new Date(); d.setDate(d.getDate() - i);
     var day = days[iso(d)] || {};
     var m = day.minutes || 0;
-    total += m; spark.push(m);
+    total += m;
     if (m > best) { best = m; bestName = "周" + "日一二三四五六"[d.getDay()]; }
     if (dayActive(day)) { active++; }
     moods = moods.concat(day.moods || []);
   }
   if (total === 0) { return "📈 本周学习报告\n\n还没有学习记录哦\n双击我开始第一个番茄 🍅"; }
-  var mx = Math.max.apply(null, spark) || 1;
-  var bars = spark.map(function (m) {
-    return m === 0 ? " " : "▁▂▃▄▅▆▇█"[Math.min(7, Math.floor(m * 8 / mx))];
-  }).join("");
   var avg;
   if (moods.length) {
     var v = moods.reduce(function (a, b) { return a + b; }, 0) / moods.length;
     var face = v >= 4 ? "🤩" : (v >= 3 ? "🙂" : (v >= 2 ? "😐" : "😫"));
     avg = v.toFixed(1) + "/5 " + face;
   } else { avg = "暂无记录"; }
-  return "📈 本周学习报告\n" + bars + "\n日一二三四五六\n总计 " + total + " 分钟 · 打卡 " +
-         active + " 天\n最努力：" + bestName + " " + best + " 分钟\n平均状态 " + avg;
+  return "📈 本周学习报告\n总计 " + total + " 分钟 · 打卡 " + active +
+         " 天\n最努力：" + bestName + " " + best + " 分钟\n平均状态 " + avg;
+}
+function weekReportHTML() {
+  var s = loadStats(), days = s.days, total = 0, best = 0, bestName = "—";
+  var moods = [], active = 0, rows = [];
+  for (var i = 6; i >= 0; i--) {
+    var d = new Date(); d.setDate(d.getDate() - i);
+    var day = days[iso(d)] || {};
+    var m = day.minutes || 0;
+    total += m;
+    if (m > best) { best = m; bestName = "周" + "日一二三四五六"[d.getDay()]; }
+    if (dayActive(day)) { active++; }
+    moods = moods.concat(day.moods || []);
+    rows.push({ wd: "周" + "日一二三四五六"[d.getDay()],
+      date: (d.getMonth() + 1) + "/" + d.getDate(), m: m });
+  }
+  if (total === 0) { return "📈 本周学习报告\n还没有学习记录哦"; }
+  var avg;
+  if (moods.length) {
+    var v = moods.reduce(function (a, b) { return a + b; }, 0) / moods.length;
+    var face = v >= 4 ? "🤩" : (v >= 3 ? "🙂" : (v >= 2 ? "😐" : "😫"));
+    avg = v.toFixed(1) + "/5 " + face;
+  } else { avg = "暂无记录"; }
+  var maxv = Math.max.apply(null, rows.map(function (r) { return r.m; })) || 1;
+  var nice = Math.max(20, Math.ceil(maxv / 20) * 20);
+  var W = 336, H = 158, padL = 30, padR = 16, padT = 20, padB = 34;
+  var plotW = W - padL - padR, plotH = H - padT - padB;
+  function px(i) { return padL + plotW * i / 6; }
+  function py(v) { return padT + plotH * (1 - v / nice); }
+  var svg = '<svg width="100%" viewBox="0 0 ' + W + ' ' + H +
+    '" style="display:block">';
+  [0, 0.5, 1].forEach(function (f) {
+    var gy = py(nice * f);
+    svg += '<line x1="' + padL + '" y1="' + gy + '" x2="' + (W - padR) +
+      '" y2="' + gy + '" stroke="#E3E7EE"/>';
+    svg += '<text x="' + (padL - 5) + '" y="' + (gy + 3) +
+      '" text-anchor="end" font-size="8" fill="#8A8F9C">' +
+      Math.round(nice * f) + '</text>';
+  });
+  var pts = rows.map(function (r, i) { return px(i) + "," + py(r.m); });
+  svg += '<polyline points="' + pts.join(" ") +
+    '" fill="none" stroke="#2C7FBE" stroke-width="2" stroke-linejoin="round"/>';
+  rows.forEach(function (r, i) {
+    var x = px(i), y = py(r.m);
+    svg += '<circle cx="' + x + '" cy="' + y + '" r="3.2" fill="' +
+      (r.m === 0 ? "#fff" : "#2C7FBE") + '" stroke="#2C7FBE" stroke-width="1.2"/>';
+    svg += '<text x="' + x + '" y="' + (y - 8) +
+      '" text-anchor="middle" font-size="9" font-weight="bold" fill="#333">' + r.m + '</text>';
+    svg += '<text x="' + x + '" y="' + (padT + plotH + 13) +
+      '" text-anchor="middle" font-size="8" fill="#5A6170">' + r.wd + '</text>';
+    svg += '<text x="' + x + '" y="' + (padT + plotH + 24) +
+      '" text-anchor="middle" font-size="8" fill="#8A8F9C">' + r.date + '</text>';
+  });
+  svg += '</svg>';
+  return '<div style="font-weight:600;margin-bottom:4px">📈 本周学习报告</div>' + svg +
+    '<div style="margin-top:4px;font-size:12px;color:#555">总计 ' + total +
+    ' 分钟 · 打卡 ' + active + ' 天 · 最努力：' + bestName + ' ' + best +
+    ' 分钟 · 平均状态 ' + avg + '</div>';
 }
 function showWeekReport() {
   playVoice("week_open");
-  say(weekReportText(), "good", null);
+  sayHtml(weekReportHTML(), "good", null);
 }
 function openRankModal() {
   playVoice("rank_open_" + (1 + Math.floor(Math.random() * 2)));
